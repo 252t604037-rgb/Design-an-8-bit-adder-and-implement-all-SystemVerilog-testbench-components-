@@ -1,1 +1,0 @@
-# Design-an-8-bit-adder-and-implement-all-SystemVerilog-testbench-components-

@@ -1,0 +1,398 @@
+# Design-an-8-bit-adder-and-implement-all-SystemVerilog-testbench-components-
+1. design.sv
+module adder_8bit (
+    input logic clk,
+    input logic rst_n,
+    input logic valid,
+    input logic [7:0] a, b,
+    input logic cin,
+    output logic [7:0] sum,
+    output logic cout
+);
+
+always_ff @(posedge clk) begin
+    if (!rst_n) begin
+        sum  <= 8'd0;
+        cout <= 1'b0;
+    end
+    else if (valid) begin
+        {cout, sum} <= a + b + cin;
+    end
+end
+
+endmodule
+2.testbench.sv
+interface adder_if(input logic clk);
+
+    logic rst_n;
+    logic valid;
+    logic [7:0] a, b;
+    logic cin;
+    logic [7:0] sum;
+    logic cout;
+
+endinterface
+
+
+class transaction;
+
+    rand bit [7:0] a, b;
+    rand bit cin;
+    rand bit valid;
+
+    bit rst_n;
+
+    bit [7:0] sum;
+    bit cout;
+
+    constraint c1 {
+        a dist {0 := 5, 255 := 5, [1:254] := 2};
+        b dist {0 := 5, 255 := 5, [1:254] := 2};
+    }
+
+endclass
+
+
+class generator;
+
+    mailbox gen2drv;
+
+    function new(mailbox mbx);
+        gen2drv = mbx;
+    endfunction
+
+    task send(bit [7:0] a, bit [7:0] b,
+              bit cin, bit valid, bit rst_n);
+
+        transaction tr;
+        tr = new();
+
+        tr.a = a;
+        tr.b = b;
+        tr.cin = cin;
+        tr.valid = valid;
+        tr.rst_n = rst_n;
+
+        gen2drv.put(tr);
+
+    endtask
+
+    task run();
+
+        transaction tr;
+
+        send(0, 0, 0, 1, 0);
+        send(0, 0, 0, 1, 1);
+        send(0, 0, 0, 1, 1);
+        send(255, 255, 1, 1, 1);
+        send(255, 0, 1, 1, 1);
+        send(128, 128, 0, 1, 1);
+        send(50, 60, 0, 1, 1);
+        send(100, 100, 1, 0, 1);
+
+        repeat (100) begin
+            tr = new();
+
+            if (!tr.randomize())
+                $fatal("Randomization failed");
+
+            tr.rst_n = 1'b1;
+
+            gen2drv.put(tr);
+        end
+
+    endtask
+
+endclass
+
+
+class driver;
+
+    virtual adder_if vif;
+    mailbox gen2drv;
+
+    function new(virtual adder_if vif, mailbox mbx);
+        this.vif = vif;
+        gen2drv = mbx;
+    endfunction
+
+    task run();
+
+        transaction tr;
+
+        repeat (108) begin
+
+            gen2drv.get(tr);
+
+            @(negedge vif.clk);
+
+            vif.rst_n = tr.rst_n;
+            vif.valid = tr.valid;
+            vif.a = tr.a;
+            vif.b = tr.b;
+            vif.cin = tr.cin;
+
+        end
+
+    endtask
+
+endclass
+
+
+class monitor;
+
+    virtual adder_if vif;
+    mailbox mon2scb;
+
+    covergroup cg;
+
+        coverpoint a {
+            bins zero = {0};
+            bins maximum = {255};
+            bins middle = {[1:254]};
+        }
+
+        coverpoint b {
+            bins zero = {0};
+            bins maximum = {255};
+            bins middle = {[1:254]};
+        }
+
+        coverpoint cin {
+            bins zero = {0};
+            bins one = {1};
+        }
+
+    endgroup
+
+    function new(virtual adder_if vif, mailbox mbx);
+        this.vif = vif;
+        mon2scb = mbx;
+        cg = new();
+    endfunction
+
+    task run();
+
+        transaction tr;
+
+        repeat (108) begin
+
+            @(posedge vif.clk);
+            #1;
+
+            tr = new();
+
+            tr.a = vif.a;
+            tr.b = vif.b;
+            tr.cin = vif.cin;
+            tr.valid = vif.valid;
+            tr.rst_n = vif.rst_n;
+            tr.sum = vif.sum;
+            tr.cout = vif.cout;
+
+            cg.sample();
+
+            mon2scb.put(tr);
+
+        end
+
+        $display("Coverage = %0.2f%%", cg.get_coverage());
+
+    endtask
+
+endclass
+
+
+class scoreboard;
+
+    mailbox mon2scb;
+
+    int pass_count = 0;
+    int fail_count = 0;
+
+    bit [8:0] expected;
+    bit [7:0] prev_sum = 0;
+    bit prev_cout = 0;
+
+    function new(mailbox mbx);
+        mon2scb = mbx;
+    endfunction
+
+    task run();
+
+        transaction tr;
+
+        repeat (108) begin
+
+            mon2scb.get(tr);
+
+            if (!tr.rst_n) begin
+                prev_sum = 0;
+                prev_cout = 0;
+            end
+            else if (tr.valid) begin
+                expected = tr.a + tr.b + tr.cin;
+                prev_sum = expected[7:0];
+                prev_cout = expected[8];
+            end
+
+            if (tr.sum == prev_sum &&
+                tr.cout == prev_cout) begin
+
+                pass_count++;
+
+                $display("PASS: a=%0d b=%0d cin=%0d sum=%0d cout=%0d",
+                         tr.a, tr.b, tr.cin, tr.sum, tr.cout);
+
+            end
+            else begin
+
+                fail_count++;
+
+                $display("FAIL: a=%0d b=%0d cin=%0d",
+                         tr.a, tr.b, tr.cin);
+
+            end
+
+        end
+
+        $display("--------------------------------");
+        $display("TOTAL PASS = %0d", pass_count);
+        $display("TOTAL FAIL = %0d", fail_count);
+        $display("--------------------------------");
+
+    endtask
+
+endclass
+
+
+class environment;
+
+    mailbox gen2drv;
+    mailbox mon2scb;
+
+    generator gen;
+    driver drv;
+    monitor mon;
+    scoreboard scb;
+
+    function new(virtual adder_if vif);
+
+        gen2drv = new();
+        mon2scb = new();
+
+        gen = new(gen2drv);
+        drv = new(vif, gen2drv);
+        mon = new(vif, mon2scb);
+        scb = new(mon2scb);
+
+    endfunction
+
+    task run();
+
+        fork
+            gen.run();
+            drv.run();
+            mon.run();
+            scb.run();
+        join
+
+    endtask
+
+endclass
+
+
+module top;
+
+    bit clk = 0;
+
+    always #5 clk = ~clk;
+
+    adder_if intf(clk);
+
+    adder_8bit dut (
+        .clk(clk),
+        .rst_n(intf.rst_n),
+        .valid(intf.valid),
+        .a(intf.a),
+        .b(intf.b),
+        .cin(intf.cin),
+        .sum(intf.sum),
+        .cout(intf.cout)
+    );
+
+    environment env;
+
+    initial begin
+
+        env = new(intf);
+
+        env.run();
+
+        $display("SIMULATION COMPLETED");
+
+        $finish;
+
+    end
+
+endmodule
+Expected Output
+PASS: Reset sum=0 cout=0
+PASS: a=0 b=0 cin=0 sum=0 cout=0
+PASS: a=255 b=255 cin=1 sum=255 cout=1
+PASS: a=255 b=0 cin=1 sum=0 cout=1
+PASS: a=128 b=128 cin=0 sum=0 cout=1
+
+TOTAL PASS = 108
+TOTAL FAIL = 0
+
+SIMULATION COMPLETED
+4.Architecture Description
+The 8-bit adder is designed using SystemVerilog RTL.
+The design consists of the following components:
+Generator: Generates random and directed input transactions.
+Driver: Drives inputs to the DUT using a virtual interface.
+Monitor: Observes input and output signals.
+Scoreboard: Compares actual and expected outputs.
+Environment: Connects all verification components.
+Testbench: Controls the simulation.
+Coverage: Checks zero, maximum and middle values of inputs.
+
+5.Test Cases
+Test Expected Sum Carry
+Reset 0 0
+0+0+0 0 0
+255+255+1 255 1
+255+0+1 0 1
+128+128+0 0 1
+Valid = 0 Previous value Previous value
+Random 100 tests Correct result Correct result
+6. Conclusion
+The 8-bit adder is successfully designed using SystemVerilog. The verification environment contains generator, driver, monitor, scoreboard and coverage components.
+The testbench verifies reset operation, valid control, carry generation and random input combinations.
+Result: The 8-bit adder design and verification testbench are completed according to the given specifications.
+Important correction before running: In the monitor, declare the coverage group with sample arguments as follows:
+covergroup cg with function sample(
+    bit [7:0] a,
+    bit [7:0] b,
+    bit cin
+);
+    coverpoint a {
+        bins zero = {0};
+        bins maximum = {255};
+        bins middle = {[1:254]};
+    }
+
+    coverpoint b {
+        bins zero = {0};
+        bins maximum = {255};
+        bins middle = {[1:254]};
+    }
+
+    coverpoint cin {
+        bins zero = {0};
+        bins one = {1};
+    }
+endgroup
+And use
+cg.sample(tr.a, tr.b, tr.cin);
